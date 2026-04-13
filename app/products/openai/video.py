@@ -80,7 +80,6 @@ class _VideoArtifact:
 @dataclass(slots=True)
 class _VideoReference:
     content_url: str
-    post_id: str
 
 
 @dataclass(slots=True)
@@ -129,17 +128,8 @@ _VIDEO_JOBS_LOCK = asyncio.Lock()
 def _build_message(
     prompt: str,
     preset: str,
-    *,
-    reference_content_url: str | None = None,
-    reference_content_urls: list[str] | None = None,
 ) -> str:
-    message = f"{prompt} {_PRESET_FLAGS.get(preset, '--mode=custom')}".strip()
-    refs = [item.strip() for item in (reference_content_urls or []) if isinstance(item, str) and item.strip()]
-    if reference_content_url and reference_content_url not in refs:
-        refs.insert(0, reference_content_url)
-    if refs:
-        return f"{'  '.join(refs)}  {message}"
-    return message
+    return f"{prompt} {_PRESET_FLAGS.get(preset, '--mode=custom')}".strip()
 
 
 def _progress_reason(progress: int) -> str:
@@ -213,37 +203,34 @@ def _video_create_payload(
     resolution_name: str,
     video_length: int,
     preset: str,
-    reference_content_url: str | None = None,
     reference_content_urls: list[str] | None = None,
-    file_attachments: list[str] | None = None,
 ) -> dict[str, Any]:
+    video_gen_config: dict[str, Any] = {
+        "parentPostId": parent_post_id,
+        "aspectRatio": aspect_ratio,
+        "videoLength": video_length,
+        "resolutionName": resolution_name,
+    }
+    refs = [item.strip() for item in (reference_content_urls or []) if isinstance(item, str) and item.strip()]
+    if refs:
+        video_gen_config["imageReferences"] = refs
+        video_gen_config["isReferenceToVideo"] = True
+
     payload = {
         "temporary": True,
         "modelName": _VIDEO_MODEL_NAME,
-        "message": _build_message(
-            prompt,
-            preset,
-            reference_content_url=reference_content_url,
-            reference_content_urls=reference_content_urls,
-        ),
+        "message": _build_message(prompt, preset),
         "toolOverrides": {"videoGen": True},
         "enableSideBySide": True,
         "responseMetadata": {
             "experiments": [],
             "modelConfigOverride": {
                 "modelMap": {
-                    "videoGenModelConfig": {
-                        "parentPostId": parent_post_id,
-                        "aspectRatio": aspect_ratio,
-                        "videoLength": video_length,
-                        "resolutionName": resolution_name,
-                    }
+                    "videoGenModelConfig": video_gen_config
                 }
             },
         },
     }
-    if file_attachments:
-        payload["fileAttachments"] = file_attachments
     return payload
 
 
@@ -410,20 +397,7 @@ async def _prepare_video_references(token: str, input_reference: dict[str, Any])
             except Exception as exc:
                 raise UpstreamError(f"Video input reference upload failed: {exc}") from exc
 
-        post = await create_media_post(
-            token,
-            media_type=_IMAGE_MEDIA_TYPE,
-            media_url=content_url,
-            prompt="",
-            referer="https://grok.com/imagine",
-        )
-        post_data = post.get("post")
-        if not isinstance(post_data, dict):
-            raise UpstreamError("Video image reference create-post returned no post payload")
-        post_id = str(post_data.get("id") or "").strip()
-        if not post_id:
-            raise UpstreamError("Video image reference create-post returned no post id")
-        references.append(_VideoReference(content_url=content_url, post_id=post_id))
+        references.append(_VideoReference(content_url=content_url))
 
     return references
 
@@ -578,20 +552,19 @@ async def _generate_video_with_token(
     references: list[_VideoReference] = []
     if input_reference:
         references = await _prepare_video_references(token, input_reference)
-        parent_post_id = references[0].post_id
-    else:
-        post = await create_media_post(
-            token,
-            media_type=_VIDEO_MEDIA_TYPE,
-            prompt=prompt,
-            referer="https://grok.com/imagine",
-        )
-        post_data = post.get("post")
-        if not isinstance(post_data, dict):
-            raise UpstreamError("Video create-post returned no post payload")
-        parent_post_id = str(post_data.get("id") or "").strip()
-        if not parent_post_id:
-            raise UpstreamError("Video create-post returned no post id")
+
+    post = await create_media_post(
+        token,
+        media_type=_VIDEO_MEDIA_TYPE,
+        prompt=prompt,
+        referer="https://grok.com/imagine",
+    )
+    post_data = post.get("post")
+    if not isinstance(post_data, dict):
+        raise UpstreamError("Video create-post returned no post payload")
+    parent_post_id = str(post_data.get("id") or "").strip()
+    if not parent_post_id:
+        raise UpstreamError("Video create-post returned no post id")
 
     segments = _build_segment_lengths(seconds)
     total_segments = len(segments)
@@ -608,9 +581,7 @@ async def _generate_video_with_token(
                 resolution_name=resolution_name,
                 video_length=segment_length,
                 preset=preset,
-                reference_content_url=references[0].content_url if references else None,
                 reference_content_urls=[reference.content_url for reference in references] if references else None,
-                file_attachments=[reference.post_id for reference in references] if references else None,
             )
             referer = "https://grok.com/imagine"
         else:
