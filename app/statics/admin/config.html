@@ -432,6 +432,7 @@ const SCHEMA_DEF = [
         title: '配额刷新调度', titleKey: 'config.schema.groups.refreshSchedule',
         section: 'account.refresh',
         fields: [
+          { key: 'live_quota_enabled', label: '启用实时配额同步', type: 'bool', desc: '关闭后将跳过对 /rest/rate-limits 的实时配额请求。适合服务器环境会被该接口 403、但主功能仍可正常使用的情况。' },
           { key: 'basic_interval_sec', label: 'Basic 刷新周期（秒）', labelKey: 'config.schema.fields.basicInterval.label', type: 'number', desc: 'basic 号池额度的定时刷新间隔，建议与配额窗口对齐（默认 36000 s / 10 h）。', descKey: 'config.schema.fields.basicInterval.desc' },
           { key: 'super_interval_sec', label: 'Super 刷新周期（秒）', labelKey: 'config.schema.fields.superInterval.label', type: 'number', desc: 'super 号池额度的定时刷新间隔，建议与配额窗口对齐（默认 7200 s / 2 h）。', descKey: 'config.schema.fields.superInterval.desc' },
           { key: 'heavy_interval_sec', label: 'Heavy 刷新周期（秒）', labelKey: 'config.schema.fields.heavyInterval.label', type: 'number', desc: 'heavy 号池额度的定时刷新间隔，建议与配额窗口对齐（默认 7200 s / 2 h）。', descKey: 'config.schema.fields.heavyInterval.desc' },
