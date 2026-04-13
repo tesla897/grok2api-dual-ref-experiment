@@ -116,24 +116,25 @@ async def _upload_file_inner(
 ) -> tuple[str, str]:
     cfg       = get_config()
     timeout_s = cfg.get_float("asset.upload_timeout", 60.0)
+    browser   = cfg.get_str("proxy.clearance.browser", "")
 
     proxy = await get_proxy_runtime()
     lease = await proxy.acquire()
 
-    payload = orjson.dumps({
+    payload = {
         "fileName":     filename,
         "fileMimeType": mime,
         "content":      b64,
-    })
+    }
     headers = build_http_headers(token, lease=lease)
-    kwargs  = build_session_kwargs(lease=lease)
+    kwargs  = build_session_kwargs(lease=lease, browser_override=browser)
 
     try:
         async with ResettableSession(**kwargs) as session:
             response = await session.post(
                 _UPLOAD_URL,
                 headers = headers,
-                data    = payload,
+                json    = payload,
                 timeout = timeout_s,
             )
 
@@ -183,13 +184,14 @@ async def upload_from_input(token: str, file_input: str) -> tuple[str, str]:
     """
     if _is_url(file_input):
         # Fetch the remote URL and re-upload as base64.
+        cfg = get_config()
+        browser = cfg.get_str("proxy.clearance.browser", "")
         proxy = await get_proxy_runtime()
         lease = await proxy.acquire()
         try:
-            headers = build_http_headers(token, lease=lease)
-            kwargs  = build_session_kwargs(lease=lease)
+            kwargs  = build_session_kwargs(lease=lease, browser_override=browser)
             async with ResettableSession(**kwargs) as session:
-                resp = await session.get(file_input, headers=headers, timeout=30.0)
+                resp = await session.get(file_input, timeout=30.0, allow_redirects=True)
             raw  = resp.content
             if resp.status_code != 200:
                 await proxy.feedback(
