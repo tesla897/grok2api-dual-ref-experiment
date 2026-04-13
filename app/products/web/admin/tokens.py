@@ -60,6 +60,10 @@ def _mask(token: str) -> str:
     return f"{token[:8]}...{token[-8:]}" if len(token) > 20 else token
 
 
+def _requested_pool(value: str) -> str:
+    return (value or "basic").strip().lower() or "basic"
+
+
 # ---------------------------------------------------------------------------
 # Request models
 # ---------------------------------------------------------------------------
@@ -184,8 +188,10 @@ async def add_tokens(
     repo: "AccountRepository" = Depends(get_repo),
     refresh_svc: "AccountRefreshService" = Depends(get_refresh_svc),
 ):
-    requested_pool = (req.pool or "basic").strip().lower()
-    sync_auto_detect = requested_pool == "auto"
+    requested_pool = _requested_pool(req.pool)
+    live_quota_enabled = refresh_svc.live_quota_enabled()
+    sync_auto_detect = requested_pool == "auto" and live_quota_enabled
+    target_pool = "basic" if requested_pool == "auto" and not live_quota_enabled else requested_pool
 
     # Deduplicate and sanitize input
     cleaned: list[str] = []
@@ -206,11 +212,11 @@ async def add_tokens(
     if not new_tokens:
         return _json({"status": "success", "count": 0, "skipped": len(cleaned)})
 
-    upserts = [AccountUpsert(token=t, pool=requested_pool, tags=req.tags) for t in new_tokens]
+    upserts = [AccountUpsert(token=t, pool=target_pool, tags=req.tags) for t in new_tokens]
     result = await repo.upsert_accounts(upserts)
     logger.info(
         "admin tokens added: pool={} added_count={} skipped_count={}",
-        requested_pool,
+        target_pool,
         len(new_tokens),
         len(existing),
     )

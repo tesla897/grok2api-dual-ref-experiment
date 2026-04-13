@@ -67,6 +67,9 @@ class AccountRefreshService:
         self._od_lock = asyncio.Lock()
         self._od_last = 0.0
 
+    def live_quota_enabled(self) -> bool:
+        return get_config().get_bool("account.refresh.live_quota_enabled", True)
+
     # ------------------------------------------------------------------
     # Usage API fetch (delegates to dataplane reverse protocol)
     # ------------------------------------------------------------------
@@ -125,6 +128,8 @@ class AccountRefreshService:
     async def refresh_on_import(self, tokens: list[str]) -> RefreshResult:
         """Called after bulk import — sync real quotas for all accounts."""
         records = await self._repo.get_accounts(tokens)
+        if not self.live_quota_enabled():
+            return RefreshResult(checked=len(records))
         active = [r for r in records if is_manageable(r)]
         if not active:
             return RefreshResult(checked=len(records))
@@ -142,6 +147,8 @@ class AccountRefreshService:
 
     async def refresh_call_async(self, token: str, mode_id: int) -> None:
         """Fire-and-forget quota sync after a successful call (all accounts)."""
+        if not self.live_quota_enabled():
+            return
         record = (await self._repo.get_accounts([token]) or [None])[0]
         if record is None or record.is_deleted():
             return
@@ -163,6 +170,8 @@ class AccountRefreshService:
                   When ``None``, refreshes all pools.
         """
         snapshot = await self._repo.runtime_snapshot()
+        if not self.live_quota_enabled():
+            return RefreshResult(checked=len(snapshot.items))
         records = [r for r in snapshot.items if is_manageable(r)]
         if pool is not None:
             records = [r for r in records if r.pool == pool]
@@ -180,6 +189,8 @@ class AccountRefreshService:
 
     async def refresh_on_demand(self) -> RefreshResult:
         """Throttled on-demand refresh triggered by request path."""
+        if not self.live_quota_enabled():
+            return RefreshResult()
         min_interval = float(
             get_config("account.refresh.on_demand_min_interval_sec", 300)
         )
@@ -201,6 +212,8 @@ class AccountRefreshService:
     async def refresh_tokens(self, tokens: list[str]) -> RefreshResult:
         """Explicit refresh for a list of tokens (admin / manual trigger)."""
         records = [r for r in await self._repo.get_accounts(tokens) if is_manageable(r)]
+        if not self.live_quota_enabled():
+            return RefreshResult(checked=len(records))
         concurrency = get_config("account.refresh.usage_concurrency", 50)
         results = await run_batch(records, self._refresh_one, concurrency=concurrency)
         agg = RefreshResult()

@@ -98,6 +98,7 @@ on_codes = "429,401,503"
 
 
 [account.refresh]
+live_quota_enabled = true
 basic_interval_sec = 36000   # basic 号池刷新周期（秒），默认 10 h
 super_interval_sec = 7200    # super 号池刷新周期（秒），默认 2 h
 heavy_interval_sec = 7200    # heavy 号池刷新周期（秒），默认 2 h
