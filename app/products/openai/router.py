@@ -400,14 +400,21 @@ async def videos_create(
     resolution_name: Annotated[Literal["480p", "720p"] | None, Form()] = None,
     preset: Annotated[Literal["fun", "normal", "spicy", "custom"] | None, Form()] = None,
     input_reference: Annotated[UploadFile | None, File()] = None,
+    input_reference_2: Annotated[UploadFile | None, File()] = None,
 ):
     from .video import create_video
 
     reference_payload = None
+    uploaded_refs: list[str] = []
     if input_reference is not None:
-        reference_payload = {
-            "image_url": await _upload_to_data_uri(input_reference, param="input_reference"),
-        }
+        uploaded_refs.append(await _upload_to_data_uri(input_reference, param="input_reference"))
+    if input_reference_2 is not None:
+        uploaded_refs.append(await _upload_to_data_uri(input_reference_2, param="input_reference_2"))
+    if uploaded_refs:
+        if len(uploaded_refs) == 1:
+            reference_payload = {"image_url": uploaded_refs[0]}
+        else:
+            reference_payload = {"image_urls": uploaded_refs[:2]}
 
     result = await create_video(
         model=model or "grok-video",
@@ -488,7 +495,7 @@ async def serve_video(id: str = Query(..., description="Video file ID")):
     """Serve a locally cached video by file ID."""
     import re
 
-    if not re.fullmatch(r"[0-9a-f\-]{16,36}", id):
+    if not re.fullmatch(r"(?:[0-9a-f\-]{16,36}|video_[0-9a-f]{32})", id):
         raise ValidationError("Invalid file ID", param="id")
 
     path = video_files_dir() / f"{id}.mp4"
