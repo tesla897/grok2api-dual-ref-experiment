@@ -126,10 +126,19 @@ _VIDEO_JOBS: dict[str, _VideoJob] = {}
 _VIDEO_JOBS_LOCK = asyncio.Lock()
 
 
-def _build_message(prompt: str, preset: str, *, reference_content_url: str | None = None) -> str:
+def _build_message(
+    prompt: str,
+    preset: str,
+    *,
+    reference_content_url: str | None = None,
+    reference_content_urls: list[str] | None = None,
+) -> str:
     message = f"{prompt} {_PRESET_FLAGS.get(preset, '--mode=custom')}".strip()
-    if reference_content_url:
-        return f"{reference_content_url}  {message}"
+    refs = [item.strip() for item in (reference_content_urls or []) if isinstance(item, str) and item.strip()]
+    if reference_content_url and reference_content_url not in refs:
+        refs.insert(0, reference_content_url)
+    if refs:
+        return f"{'  '.join(refs)}  {message}"
     return message
 
 
@@ -205,12 +214,18 @@ def _video_create_payload(
     video_length: int,
     preset: str,
     reference_content_url: str | None = None,
+    reference_content_urls: list[str] | None = None,
     file_attachments: list[str] | None = None,
 ) -> dict[str, Any]:
     payload = {
         "temporary": True,
         "modelName": _VIDEO_MODEL_NAME,
-        "message": _build_message(prompt, preset, reference_content_url=reference_content_url),
+        "message": _build_message(
+            prompt,
+            preset,
+            reference_content_url=reference_content_url,
+            reference_content_urls=reference_content_urls,
+        ),
         "toolOverrides": {"videoGen": True},
         "enableSideBySide": True,
         "responseMetadata": {
@@ -356,48 +371,61 @@ def _is_upstream_asset_content_url(value: str) -> bool:
     )
 
 
-async def _prepare_video_reference(token: str, input_reference: dict[str, Any]) -> _VideoReference:
+async def _prepare_video_references(token: str, input_reference: dict[str, Any]) -> list[_VideoReference]:
     file_id = str(input_reference.get("file_id") or "").strip()
     image_input = str(input_reference.get("image_url") or "").strip()
+    raw_image_inputs = input_reference.get("image_urls")
 
-    if file_id and image_input:
-        raise ValidationError("input_reference accepts only one of file_id or image_url", param="input_reference")
+    image_inputs: list[str] = []
+    if isinstance(raw_image_inputs, list):
+        image_inputs.extend(
+            item.strip() for item in raw_image_inputs if isinstance(item, str) and item.strip()
+        )
+    if image_input and image_input not in image_inputs:
+        image_inputs.insert(0, image_input)
+
+    if file_id and image_inputs:
+        raise ValidationError("input_reference accepts only one of file_id or image_url(s)", param="input_reference")
     if file_id:
         raise ValidationError("input_reference.file_id is not supported yet", param="input_reference.file_id")
-    if not image_input:
+    if not image_inputs:
         raise ValidationError("input_reference.image_url is required", param="input_reference.image_url")
 
-    if _is_upstream_asset_content_url(image_input):
-        content_url = image_input
-    else:
-        try:
-            uploaded_file_id, uploaded_file_uri = await upload_from_input(token, image_input)
-            content_url = resolve_uploaded_asset_reference(token, uploaded_file_id, uploaded_file_uri)
-        except ValidationError as exc:
-            raise ValidationError(exc.message, param="input_reference.image_url") from exc
-        except UpstreamError as exc:
-            raise UpstreamError(
-                f"Video input reference upload failed: {exc.message}",
-                status=exc.status,
-                body=exc.details.get("body", ""),
-            ) from exc
-        except Exception as exc:
-            raise UpstreamError(f"Video input reference upload failed: {exc}") from exc
+    references: list[_VideoReference] = []
+    for index, image_input_value in enumerate(image_inputs[:2]):
+        if _is_upstream_asset_content_url(image_input_value):
+            content_url = image_input_value
+        else:
+            try:
+                uploaded_file_id, uploaded_file_uri = await upload_from_input(token, image_input_value)
+                content_url = resolve_uploaded_asset_reference(token, uploaded_file_id, uploaded_file_uri)
+            except ValidationError as exc:
+                raise ValidationError(exc.message, param=f"input_reference.image_urls[{index}]") from exc
+            except UpstreamError as exc:
+                raise UpstreamError(
+                    f"Video input reference upload failed: {exc.message}",
+                    status=exc.status,
+                    body=exc.details.get("body", ""),
+                ) from exc
+            except Exception as exc:
+                raise UpstreamError(f"Video input reference upload failed: {exc}") from exc
 
-    post = await create_media_post(
-        token,
-        media_type=_IMAGE_MEDIA_TYPE,
-        media_url=content_url,
-        prompt="",
-        referer="https://grok.com/imagine",
-    )
-    post_data = post.get("post")
-    if not isinstance(post_data, dict):
-        raise UpstreamError("Video image reference create-post returned no post payload")
-    post_id = str(post_data.get("id") or "").strip()
-    if not post_id:
-        raise UpstreamError("Video image reference create-post returned no post id")
-    return _VideoReference(content_url=content_url, post_id=post_id)
+        post = await create_media_post(
+            token,
+            media_type=_IMAGE_MEDIA_TYPE,
+            media_url=content_url,
+            prompt="",
+            referer="https://grok.com/imagine",
+        )
+        post_data = post.get("post")
+        if not isinstance(post_data, dict):
+            raise UpstreamError("Video image reference create-post returned no post payload")
+        post_id = str(post_data.get("id") or "").strip()
+        if not post_id:
+            raise UpstreamError("Video image reference create-post returned no post id")
+        references.append(_VideoReference(content_url=content_url, post_id=post_id))
+
+    return references
 
 
 async def _collect_video_segment(
@@ -547,10 +575,10 @@ async def _generate_video_with_token(
     input_reference: dict[str, Any] | None = None,
     progress_cb: Callable[[int], Awaitable[None]] | None = None,
 ) -> _VideoArtifact:
-    reference: _VideoReference | None = None
+    references: list[_VideoReference] = []
     if input_reference:
-        reference = await _prepare_video_reference(token, input_reference)
-        parent_post_id = reference.post_id
+        references = await _prepare_video_references(token, input_reference)
+        parent_post_id = references[0].post_id
     else:
         post = await create_media_post(
             token,
@@ -580,8 +608,9 @@ async def _generate_video_with_token(
                 resolution_name=resolution_name,
                 video_length=segment_length,
                 preset=preset,
-                reference_content_url=reference.content_url if reference is not None else None,
-                file_attachments=[reference.post_id] if reference is not None else None,
+                reference_content_url=references[0].content_url if references else None,
+                reference_content_urls=[reference.content_url for reference in references] if references else None,
+                file_attachments=[reference.post_id for reference in references] if references else None,
             )
             referer = "https://grok.com/imagine"
         else:
@@ -875,7 +904,7 @@ async def content_path(video_id: str) -> Path:
 
 def _extract_video_prompt_and_reference(messages: list[dict]) -> tuple[str, dict[str, Any] | None]:
     prompt = ""
-    reference_url = ""
+    reference_urls: list[str] = []
 
     for msg in reversed(messages):
         content = msg.get("content", "")
@@ -888,7 +917,7 @@ def _extract_video_prompt_and_reference(messages: list[dict]) -> tuple[str, dict
             continue
 
         text_parts: list[str] = []
-        block_reference = ""
+        block_references: list[str] = []
         for item in content:
             if not isinstance(item, dict):
                 continue
@@ -900,14 +929,18 @@ def _extract_video_prompt_and_reference(messages: list[dict]) -> tuple[str, dict
             elif item_type == "image_url":
                 image_url = item.get("image_url")
                 if isinstance(image_url, dict):
-                    block_reference = str(image_url.get("url") or "").strip() or block_reference
+                    resolved = str(image_url.get("url") or "").strip()
+                    if resolved:
+                        block_references.append(resolved)
                 elif isinstance(image_url, str):
-                    block_reference = image_url.strip() or block_reference
+                    resolved = image_url.strip()
+                    if resolved:
+                        block_references.append(resolved)
 
         if text_parts:
             prompt = " ".join(text_parts)
-        if block_reference and not reference_url:
-            reference_url = block_reference
+        if block_references and not reference_urls:
+            reference_urls = block_references
         if prompt:
             break
 
@@ -915,8 +948,8 @@ def _extract_video_prompt_and_reference(messages: list[dict]) -> tuple[str, dict
         raise ValidationError("Video prompt cannot be empty", param="messages")
 
     input_reference: dict[str, Any] | None = None
-    if reference_url:
-        input_reference = {"image_url": reference_url}
+    if reference_urls:
+        input_reference = {"image_urls": reference_urls[:2]}
     return prompt, input_reference
 
 
